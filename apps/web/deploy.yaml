@@ -1,0 +1,47 @@
+name: canvakit-web
+product: canvakit
+runtime: cloud-run
+
+# Same layout as designkit-sh: shared hub project for DB / Artifact
+# Registry / build worker pool, per-product project for the actual
+# Cloud Run service + IAM.
+projects:
+  shared: agentik-studio
+  test: canvakit-sh
+  prod: canvakit-sh
+
+build:
+  type: cloudbuild
+  config: ./cloudbuild.yaml
+  dockerfile: ./Dockerfile
+  context: monorepo
+
+cloud_run:
+  region: europe-west1
+  cpu: 1
+  memory: 512Mi
+  min_instances: 0
+  max_instances: 5
+  concurrency: 80
+  timeout: 60s
+  execution_environment: gen2
+  cpu_boost: true
+  allow_unauthenticated: true
+  port: 8080
+  service_account: canvakit-web@canvakit-sh.iam.gserviceaccount.com
+
+env:
+  NEXT_PUBLIC_SITE_URL:
+    test: https://test.canvakit.sh
+    prod: https://canvakit.sh
+
+domains:
+  prod:
+    - canvakit.sh
+    - www.canvakit.sh
+  test:
+    - test.canvakit.sh
+
+health:
+  path: /
+  startup_timeout: 120s

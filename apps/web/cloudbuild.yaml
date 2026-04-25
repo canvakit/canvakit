@@ -1,0 +1,93 @@
+steps:
+  # Step 1: Turbo prune + pnpm install + Next.js build
+  - name: "node:22-alpine"
+    entrypoint: "sh"
+    args:
+      - "-c"
+      - |
+        set -e
+        apk add --no-cache libc6-compat python3 make g++ pkgconf
+        corepack enable
+        corepack prepare pnpm@10.4.1 --activate
+        npm install -g turbo
+
+        echo "--- Pruning workspace for @canvakit/web ---"
+        turbo prune @canvakit/web --docker
+
+        echo "--- Installing dependencies ---"
+        cd out/full
+        pnpm install --no-frozen-lockfile
+
+        echo "--- Building @canvakit/web (prebuild hook syncs CANVAKIT.md into public/) ---"
+        pnpm build --filter="@canvakit/web"
+        cd ../..
+
+        echo "--- Copying build output ---"
+        cp -r out/full/. /workspace/build-output/
+
+        echo "--- Verifying .next + synced spec + gallery templates ---"
+        if [ -d "/workspace/build-output/apps/canvakit/web/.next" ]; then
+          echo ".next directory exists"
+          ls -la /workspace/build-output/apps/canvakit/web/.next/ | head
+        else
+          echo "WARNING: No .next directory found"
+          exit 1
+        fi
+
+        # The prebuild hook should have copied CANVAKIT.md into public/.
+        if [ -f "/workspace/build-output/apps/canvakit/web/public/CANVAKIT.md" ]; then
+          echo "Synced CANVAKIT.md present"
+        else
+          echo "WARNING: public/CANVAKIT.md missing — prebuild sync did not run"
+          exit 1
+        fi
+
+        # `$$` escapes Cloud Build's substitution parser so the shell gets
+        # a literal `$` for its own variable expansion.
+        TPL_COUNT=$$(ls /workspace/build-output/apps/canvakit/web/templates/*.canvakit.html 2>/dev/null | wc -l || echo 0)
+        echo "Top-level gallery templates: $$TPL_COUNT"
+        if [ "$$TPL_COUNT" -lt 5 ]; then
+          echo "WARNING: Expected >=5 top-level gallery templates, found $$TPL_COUNT"
+        fi
+    volumes:
+      - name: "build-output"
+        path: "/workspace/build-output"
+
+  # Step 2: Docker image build
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "build"
+      - "--platform=linux/amd64"
+      - "-t"
+      - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO_NAME}/${_SERVICE_NAME}:${_IMAGE_TAG}"
+      - "-f"
+      - "apps/canvakit/web/Dockerfile"
+      - "/workspace/build-output"
+    env:
+      - "DOCKER_BUILDKIT=1"
+    volumes:
+      - name: "build-output"
+        path: "/workspace/build-output"
+
+  # Step 3: Push
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "push"
+      - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO_NAME}/${_SERVICE_NAME}:${_IMAGE_TAG}"
+
+substitutions:
+  _REGION: "europe-west1"
+  _REPO_NAME: "agentik-studio"
+  _SERVICE_NAME: "canvakit-web-test"
+  _IMAGE_TAG: "latest"
+
+# Run the build as the global deployer SA — same pattern as designkit-web.
+# `dev-infra-global` holds cloudbuild.builds.builder + logging.logWriter +
+# storage.admin, which is everything a Cloud Build run needs end-to-end.
+serviceAccount: "projects/agentik-studio/serviceAccounts/dev-infra-global@agentik-studio.iam.gserviceaccount.com"
+
+options:
+  # A custom serviceAccount requires CLOUD_LOGGING_ONLY (or USER_OWNED…).
+  logging: CLOUD_LOGGING_ONLY
+
+timeout: "1800s"
